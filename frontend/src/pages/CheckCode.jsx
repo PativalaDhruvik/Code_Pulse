@@ -689,45 +689,55 @@ export default function CheckCode() {
                   </div>
 
                   {/* Dynamic description blocks */}
-                  <div style={{
-                    flex: 1,
-                    background: 'var(--bg-input)',
-                    border: '1px solid var(--border-color)',
-                    borderRadius: '8px',
-                    padding: '16px',
-                    fontSize: '0.85rem',
-                    lineHeight: '1.5',
-                    minHeight: '120px'
-                  }}>
-                    {explanationTab === 'newbie' && (
-                      <div>
-                        <p style={{ color: 'var(--text-secondary)', fontWeight: '600', marginBottom: '8px' }}>💡 Plain English Analogy:</p>
-                        <p style={{ color: '#e2e8f0' }}>{currentIssue.details.newbie}</p>
+                  {(() => {
+                    const details = currentIssue.details || {};
+                    const newbieText = details.newbie || currentIssue.summary || "No beginner explanation available.";
+                    const comfortableText = details.comfortable || currentIssue.summary || "No technical explanation available.";
+                    const factsText = details.facts || currentIssue.summary || "Review the syntax at the highlighted line.";
+
+                    return (
+                      <div style={{
+                        flex: 1,
+                        background: 'var(--bg-input)',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: '8px',
+                        padding: '16px',
+                        fontSize: '0.85rem',
+                        lineHeight: '1.5',
+                        minHeight: '120px'
+                      }}>
+                        {explanationTab === 'newbie' && (
+                          <div>
+                            <p style={{ color: 'var(--text-secondary)', fontWeight: '600', marginBottom: '8px' }}>💡 Plain English Analogy:</p>
+                            <p style={{ color: '#e2e8f0', margin: 0 }}>{newbieText}</p>
+                          </div>
+                        )}
+                        {explanationTab === 'comfortable' && (
+                          <div>
+                            <p style={{ color: 'var(--text-secondary)', fontWeight: '600', marginBottom: '8px' }}>⚙️ Technical Scope details:</p>
+                            <p style={{ color: '#e2e8f0', margin: 0 }}>{comfortableText}</p>
+                          </div>
+                        )}
+                        {explanationTab === 'facts' && (
+                          <div>
+                            <p style={{ color: 'var(--text-secondary)', fontWeight: '600', marginBottom: '8px' }}>✅ Solution Fix:</p>
+                            <pre style={{
+                              background: 'rgba(0,0,0,0.3)',
+                              padding: '8px 12px',
+                              borderRadius: '6px',
+                              fontFamily: "'JetBrains Mono', monospace",
+                              fontSize: '0.75rem',
+                              color: 'var(--accent-success)',
+                              whiteSpace: 'pre-wrap',
+                              margin: 0
+                            }}>
+                              {factsText}
+                            </pre>
+                          </div>
+                        )}
                       </div>
-                    )}
-                    {explanationTab === 'comfortable' && (
-                      <div>
-                        <p style={{ color: 'var(--text-secondary)', fontWeight: '600', marginBottom: '8px' }}>⚙️ Technical Scope details:</p>
-                        <p style={{ color: '#e2e8f0' }}>{currentIssue.details.comfortable}</p>
-                      </div>
-                    )}
-                    {explanationTab === 'facts' && (
-                      <div>
-                        <p style={{ color: 'var(--text-secondary)', fontWeight: '600', marginBottom: '8px' }}>✅ Solution Fix:</p>
-                        <pre style={{
-                          background: 'rgba(0,0,0,0.3)',
-                          padding: '8px 12px',
-                          borderRadius: '6px',
-                          fontFamily: "'JetBrains Mono', monospace",
-                          fontSize: '0.75rem',
-                          color: 'var(--accent-success)',
-                          whiteSpace: 'pre-wrap'
-                        }}>
-                          {currentIssue.details.facts}
-                        </pre>
-                      </div>
-                    )}
-                  </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>

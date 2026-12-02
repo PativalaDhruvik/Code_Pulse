@@ -78,7 +78,7 @@ def analyze_code_with_ast_and_gemini(code, error_definitions=None):
         known_titles = [v["name"] for v in error_definitions.values() if "name" in v]
 
     api_key = getattr(settings, "GEMINI_API_KEY", "") or os.environ.get("GEMINI_API_KEY", "")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key={api_key}"
+    models_to_try = ["gemini-flash-lite-latest", "gemini-3.8-flash", "gemini-flash-latest"]
 
     system_prompt = f"""You are an expert Python code diagnostic tool.
 Analyze the provided Python code for ALL syntax errors, indentation errors, invalid statements, undefined variables, type mismatches, logic bugs, and style issues.
@@ -100,11 +100,11 @@ Return a JSON object with this EXACT structure:
       "type": "<'error' or 'warning'>",
       "title": "<Exact Error Title e.g. 'SyntaxError: invalid syntax' or one of the Error Library Titles>",
       "in_library": <true if title matches an Error Library Title, false otherwise>,
-      "summary": "<Concise summary if in_library is true, OR 'This error is not mentioned in errorlibrary' if in_library is false>",
+      "summary": "<Concise 1-sentence summary of the issue>",
       "details": {{
-        "newbie": "<Beginner explanation if in_library is true, OR 'This error is not mentioned in errorlibrary' if in_library is false>",
-        "comfortable": "<Technical explanation if in_library is true, OR 'This error is not mentioned in errorlibrary' if in_library is false>",
-        "facts": "<Solution fix if in_library is true, OR 'This error is not mentioned in errorlibrary' if in_library is false>"
+        "newbie": "<Beginner explanation / plain-English analogy>",
+        "comfortable": "<Technical explanation / engineering depth>",
+        "facts": "<Direct code fix / solution steps>"
       }}
     }}
   ]
@@ -113,8 +113,8 @@ Return a JSON object with this EXACT structure:
 CRITICAL RULES:
 1. Thoroughly inspect EVERY line of code for invalid Python syntax, loose keywords (like standalone 'hello' or 'def'), broken indentation, missing colons, undefined variables, etc.
 2. Provide exact line number, column cursor offset, and error_word for every issue.
-3. If an issue matches one of the Error Library Titles, set in_library to true and provide full newbie/comfortable/facts explanations.
-4. If an issue is NOT in the Error Library Titles (e.g. 'SyntaxError: invalid syntax', 'NameError: name is not defined', etc.), set title to the exact error name (e.g. "SyntaxError: invalid syntax"), set in_library to false, and set summary, details.newbie, details.comfortable, and details.facts to EXACTLY "This error is not mentioned in errorlibrary".
+3. If an issue matches one of the Error Library Titles, set in_library to true and use or adapt the library terminology.
+4. If an issue is NOT in the Error Library Titles, set in_library to false, and STILL PROVIDE helpful, distinct 'newbie', 'comfortable', and 'facts' explanations tailored to that exact error. NEVER return 'This error is not mentioned in errorlibrary'.
 5. Output valid raw JSON matching the schema.
 """
 
@@ -128,25 +128,30 @@ CRITICAL RULES:
     }
 
     ai_result = None
-    try:
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode('utf-8'),
-            headers={'Content-Type': 'application/json'}
-        )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            res = json.loads(resp.read().decode('utf-8'))
-            text_content = res['candidates'][0]['content']['parts'][0]['text'].strip()
-            if text_content.startswith("```"):
-                lines = text_content.splitlines()
-                if lines and lines[0].startswith("```"):
-                    lines = lines[1:]
-                if lines and lines[-1].startswith("```"):
-                    lines = lines[:-1]
-                text_content = "\n".join(lines).strip()
-            ai_result = json.loads(text_content)
-    except Exception as e:
-        logger.error("Gemini API call error: %s", e)
+    if api_key:
+        for model_name in models_to_try:
+            try:
+                model_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+                req = urllib.request.Request(
+                    model_url,
+                    data=json.dumps(payload).encode('utf-8'),
+                    headers={'Content-Type': 'application/json'}
+                )
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    res = json.loads(resp.read().decode('utf-8'))
+                    text_content = res['candidates'][0]['content']['parts'][0]['text'].strip()
+                    if text_content.startswith("```"):
+                        lines = text_content.splitlines()
+                        if lines and lines[0].startswith("```"):
+                            lines = lines[1:]
+                        if lines and lines[-1].startswith("```"):
+                            lines = lines[:-1]
+                        text_content = "\n".join(lines).strip()
+                    ai_result = json.loads(text_content)
+                    if ai_result:
+                        break
+            except Exception as e:
+                logger.error("Gemini API call error with %s: %s", model_name, e)
 
     code_lines = code.splitlines()
 
@@ -161,17 +166,21 @@ CRITICAL RULES:
         err_text = e.text or (code_lines[err_line - 1] if 0 <= err_line - 1 < len(code_lines) else "")
         error_word = extract_error_word(err_text, err_column)
         ast_title = f"SyntaxError: {err_msg}"
+        ast_summary = f"Syntax error near '{error_word}' on line {err_line}: {err_msg}."
+        ast_newbie = f"Python was reading your code and got stuck at line {err_line} near '{error_word}'. The syntax rule wasn't followed, so Python cannot execute this line."
+        ast_comfortable = f"Python parser encountered an ungrammatical token sequence at line {err_line}, offset {err_column} ('{error_word}'): {err_msg}."
+        ast_facts = f"Inspect line {err_line} at column {err_column} and correct the syntax around '{error_word}' ({err_msg})."
         ast_issue = {
             "line": err_line,
             "column": err_column,
             "error_word": error_word,
             "type": "error",
             "title": ast_title,
-            "summary": "This error is not mentioned in errorlibrary",
+            "summary": ast_summary,
             "details": {
-                "newbie": "This error is not mentioned in errorlibrary",
-                "comfortable": "This error is not mentioned in errorlibrary",
-                "facts": "This error is not mentioned in errorlibrary"
+                "newbie": ast_newbie,
+                "comfortable": ast_comfortable,
+                "facts": ast_facts
             }
         }
 
@@ -201,31 +210,33 @@ CRITICAL RULES:
                 matched_library = known_title
                 break
 
+        summary = issue.get("summary") or f"{title} on line {line}."
+        details = issue.get("details", {})
+        newbie = details.get("newbie") if isinstance(details, dict) else str(details or "")
+        comfortable = details.get("comfortable") if isinstance(details, dict) else str(details or "")
+        facts = details.get("facts") if isinstance(details, dict) else str(details or "")
+
         if matched_library:
             title = matched_library
-            summary = issue.get("summary") or "An anomaly matching the Error Library was detected."
-            if "not in library" in summary.lower() or "not mentioned" in summary.lower():
-                summary = f"{matched_library} detected."
+            if error_definitions:
+                for eid, edef in error_definitions.items():
+                    if edef.get("name") == matched_library:
+                        def_details = edef.get("details", {})
+                        if def_details.get("newbie"):
+                            newbie = def_details.get("newbie")
+                        if def_details.get("comfortable"):
+                            comfortable = def_details.get("comfortable")
+                        if def_details.get("facts"):
+                            facts = def_details.get("facts")
+                        break
 
-            details = issue.get("details", {})
-            newbie = details.get("newbie") if isinstance(details, dict) else str(details)
-            comfortable = details.get("comfortable") if isinstance(details, dict) else str(details)
-            facts = details.get("facts") if isinstance(details, dict) else str(details)
-
-            if not newbie or "not in library" in newbie.lower() or "not mentioned" in newbie.lower():
-                if error_definitions:
-                    for eid, edef in error_definitions.items():
-                        if edef.get("name") == matched_library:
-                            def_details = edef.get("details", {})
-                            newbie = def_details.get("newbie", summary)
-                            comfortable = def_details.get("comfortable", summary)
-                            facts = def_details.get("facts", summary)
-                            break
-        else:
-            summary = "This error is not mentioned in errorlibrary"
-            newbie = "This error is not mentioned in errorlibrary"
-            comfortable = "This error is not mentioned in errorlibrary"
-            facts = "This error is not mentioned in errorlibrary"
+        # Fallback if any explanation tier is missing or generic placeholder
+        if not newbie or "not mentioned" in newbie.lower():
+            newbie = f"Python encountered an issue with '{error_word}' on line {line}. This usually means Python was expecting something different here."
+        if not comfortable or "not mentioned" in comfortable.lower():
+            comfortable = f"Grammar/Runtime anomaly on line {line}, column {column}: '{error_word}' triggered {title}."
+        if not facts or "not mentioned" in facts.lower():
+            facts = f"Check line {line} around '{error_word}' and adjust according to Python syntax specifications."
 
         formatted_issues.append({
             "line": line,
