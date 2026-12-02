@@ -111,6 +111,57 @@ def login_user(request):
         if created:
             user.set_password("demopassword123")
             user.save()
+        if Submission.objects.filter(user=user).count() == 0:
+            Submission.objects.create(
+                user=user,
+                filename="telemetry_check.py",
+                errors=1,
+                warnings=0,
+                score=80,
+                status="Needs Work",
+                code="def calculate_total(price, tax)\n    return price + tax",
+                issues=[{
+                    "line": 1, "column": 31, "error_word": ")", "type": "error",
+                    "color": "var(--accent-danger)", "badge": "Error",
+                    "title": "SyntaxError: Missing Colon",
+                    "summary": "Expected a colon ':' at the end of the function definition.",
+                    "details": {
+                        "newbie": "In Python, a colon is like saying 'then do the following:'. Add ':' at the end of the def line.",
+                        "comfortable": "Python grammar requires a colon terminal token at the end of compound statement headers.",
+                        "facts": "Append ':' after the closing parenthesis on line 1."
+                    }
+                }]
+            )
+            Submission.objects.create(
+                user=user,
+                filename="data_pipeline.py",
+                errors=0,
+                warnings=1,
+                score=92,
+                status="Clean",
+                code="def process_items(items):\n    unused_flag = True\n    return [x * 2 for x in items]",
+                issues=[{
+                    "line": 2, "column": 5, "error_word": "unused_flag", "type": "warning",
+                    "color": "var(--accent-warning)", "badge": "Warning",
+                    "title": "Unused Local Variable",
+                    "summary": "Variable 'unused_flag' is assigned but never used.",
+                    "details": {
+                        "newbie": "You created a variable 'unused_flag' but never used it anywhere. Removing it keeps your code tidy!",
+                        "comfortable": "Local variable 'unused_flag' is bound in scope but never referenced.",
+                        "facts": "Remove line 2 or reference 'unused_flag' in the function."
+                    }
+                }]
+            )
+            Submission.objects.create(
+                user=user,
+                filename="clean_utils.py",
+                errors=0,
+                warnings=0,
+                score=100,
+                status="Clean",
+                code="def greet(name):\n    return f'Hello, {name}!'",
+                issues=[]
+            )
         token, _ = Token.objects.get_or_create(user=user)
         return Response({
             "name": user.first_name,
