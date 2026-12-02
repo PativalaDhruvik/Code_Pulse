@@ -1,4 +1,4 @@
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, authentication_classes
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework import status
@@ -172,6 +172,7 @@ def login_user(request):
     return Response({"error": "Invalid email or password"}, status=status.HTTP_401_UNAUTHORIZED)
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def error_library_list(request):
     check_and_seed_db()
@@ -180,6 +181,7 @@ def error_library_list(request):
     return Response(serializer.data)
 
 @api_view(['GET'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def practice_puzzles_list(request):
     check_and_seed_db()
@@ -188,6 +190,7 @@ def practice_puzzles_list(request):
     return Response(serializer.data)
 
 @api_view(['POST'])
+@authentication_classes([])
 @permission_classes([AllowAny])
 def analyze_code_view(request):
     code = request.data.get('code', '')
