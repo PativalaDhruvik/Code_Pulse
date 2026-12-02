@@ -4,6 +4,8 @@ from rest_framework.response import Response
 from rest_framework import status
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
+from rest_framework.authentication import TokenAuthentication
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.authtoken.models import Token
 from .models import ErrorDefinition, Submission, PracticePuzzle
 from .serializers import ErrorDefinitionSerializer, SubmissionSerializer, PracticePuzzleSerializer
@@ -211,7 +213,18 @@ def analyze_code_view(request):
     results = analyze_code(code, errors_dict)
     return Response(results)
 
+class OptionalTokenAuthentication(TokenAuthentication):
+    """Authenticate valid tokens, but fall back to anonymous if a token is stale (e.g. across serverless instances)."""
+    def authenticate(self, request):
+        try:
+            return super().authenticate(request)
+        except AuthenticationFailed:
+            return None
+
+
 @api_view(['GET', 'POST'])
+@authentication_classes([OptionalTokenAuthentication])
+@permission_classes([AllowAny])
 def submissions_list(request):
     if request.method == 'GET':
         if request.user.is_authenticated:
