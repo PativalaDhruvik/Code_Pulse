@@ -55,8 +55,8 @@ def check_and_seed_db():
 @api_view(['POST'])
 @permission_classes([AllowAny])
 def register_user(request):
-    name = request.data.get('name')
-    email = request.data.get('email')
+    name = (request.data.get('name') or '').strip()
+    email = (request.data.get('email') or '').strip().lower()
     password = request.data.get('password')
 
     if not name or not email or not password:
@@ -82,7 +82,7 @@ def register_user(request):
 @api_view(['POST'])
 @permission_classes([AllowAny])
 def login_user(request):
-    email = request.data.get('email')
+    email = (request.data.get('email') or '').strip().lower()
     password = request.data.get('password')
 
     if not email or not password:
