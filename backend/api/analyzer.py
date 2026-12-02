@@ -1,3 +1,4 @@
+import builtins
 import os
 import urllib.request
 import json
@@ -60,6 +61,148 @@ def extract_error_word(line_text, column=None):
     # Fallback to last token in line
     words = [w.strip("():,") for w in line_str.split() if w.strip("():,")]
     return words[-1] if words else line_str.strip()
+
+
+def _run_ast_static_checks(tree):
+    """Deterministic AST fallback checks when the LLM is unavailable."""
+    issues = []
+    seen_imports = set()
+    builtin_names = set(dir(builtins)) | {"True", "False", "None"}
+
+    for node in ast.walk(tree):
+        # ZeroDivisionError Risk
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)):
+            if isinstance(node.right, ast.Constant) and node.right.value == 0:
+                issues.append({
+                    "line": node.lineno,
+                    "column": node.col_offset + 1,
+                    "error_word": "0",
+                    "type": "error",
+                    "title": "ZeroDivisionError Risk",
+                    "summary": "Division or modulo by literal zero will raise ZeroDivisionError at runtime."
+                })
+
+        # Mutable Default Argument
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for default in list(node.args.defaults) + [d for d in node.args.kw_defaults if d is not None]:
+                if isinstance(default, (ast.List, ast.Dict, ast.Set)):
+                    issues.append({
+                        "line": default.lineno,
+                        "column": default.col_offset + 1,
+                        "error_word": "[]" if isinstance(default, ast.List) else "{}",
+                        "type": "warning",
+                        "title": "Mutable Default Argument",
+                        "summary": f"Function '{node.name}' uses a mutable default argument shared across calls."
+                    })
+
+        # Redundant Boolean Comparison
+        if isinstance(node, ast.Compare):
+            if any(isinstance(op, (ast.Eq, ast.NotEq)) for op in node.ops):
+                for comp in [node.left] + list(node.comparators):
+                    if isinstance(comp, ast.Constant) and isinstance(comp.value, bool):
+                        issues.append({
+                            "line": comp.lineno,
+                            "column": comp.col_offset + 1,
+                            "error_word": str(comp.value),
+                            "type": "warning",
+                            "title": "Redundant Boolean Comparison",
+                            "summary": f"Redundant comparison to '{comp.value}'; use truthiness directly."
+                        })
+                        break
+
+        # Duplicate Library Import
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                key = alias.asname or alias.name
+                if key in seen_imports:
+                    issues.append({
+                        "line": node.lineno,
+                        "column": node.col_offset + 1,
+                        "error_word": alias.name,
+                        "type": "warning",
+                        "title": "Duplicate Library Import",
+                        "summary": f"Module '{alias.name}' is imported more than once."
+                    })
+                seen_imports.add(key)
+
+        # Unreachable Code inside block bodies
+        for body_attr in ("body", "orelse", "finalbody"):
+            stmts = getattr(node, body_attr, None)
+            if isinstance(stmts, list):
+                terminated = False
+                for stmt in stmts:
+                    if terminated:
+                        issues.append({
+                            "line": stmt.lineno,
+                            "column": stmt.col_offset + 1,
+                            "type": "warning",
+                            "title": "Unreachable Code",
+                            "summary": "This statement will never execute because control flow already exited."
+                        })
+                        break
+                    if isinstance(stmt, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+                        terminated = True
+
+    # Module-level undefined variable check
+    defined = set(builtin_names)
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            defined.add(node.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                defined.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                defined.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                for sub in ast.walk(target):
+                    if isinstance(sub, ast.Name):
+                        defined.add(sub.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            defined.add(node.target.id)
+        elif isinstance(node, ast.For):
+            for sub in ast.walk(node.target):
+                if isinstance(sub, ast.Name):
+                    defined.add(sub.id)
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load) and sub.id not in defined:
+                issues.append({
+                    "line": sub.lineno,
+                    "column": sub.col_offset + 1,
+                    "error_word": sub.id,
+                    "type": "error",
+                    "title": "NameError: Undefined Variable",
+                    "summary": f"Name '{sub.id}' is not defined in this scope."
+                })
+
+    # Unused local variables inside functions
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            assigned = {}
+            loaded = set()
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Name):
+                    if isinstance(sub.ctx, ast.Store) and not sub.id.startswith("_"):
+                        assigned.setdefault(sub.id, (sub.lineno, sub.col_offset + 1))
+                    elif isinstance(sub.ctx, ast.Load):
+                        loaded.add(sub.id)
+            for var_name, (ln, col) in assigned.items():
+                if var_name not in loaded:
+                    issues.append({
+                        "line": ln,
+                        "column": col,
+                        "error_word": var_name,
+                        "type": "warning",
+                        "title": "Unused Local Variable",
+                        "summary": f"Local variable '{var_name}' is assigned but never used."
+                    })
+
+    return issues
 
 
 # Purpose: Main diagnostics engine that combines Python AST for syntax validation and Gemini LLM for code analysis.
@@ -158,8 +301,11 @@ CRITICAL RULES:
 
     # Backup Python AST parser to catch syntax errors if AI failed or missed a line
     ast_issue = None
+    ast_extra_issues = []
     try:
-        ast.parse(code)
+        parsed_tree = ast.parse(code)
+        if not ai_result:
+            ast_extra_issues = _run_ast_static_checks(parsed_tree)
     except SyntaxError as e:
         err_msg = e.msg or "invalid syntax"
         err_line = e.lineno or 1
@@ -185,7 +331,7 @@ CRITICAL RULES:
             }
         }
 
-    raw_issues = ai_result.get("issues", []) if ai_result else []
+    raw_issues = ai_result.get("issues", []) if ai_result else ast_extra_issues
 
     if ast_issue and not any(i.get("line") == ast_issue["line"] for i in raw_issues):
         raw_issues.insert(0, ast_issue)
